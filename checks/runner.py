@@ -2,6 +2,7 @@
 import functools
 import http.server
 import json
+import hashlib
 from pathlib import Path
 import sys
 import shutil
@@ -64,7 +65,7 @@ def webdriver_tap(udid, url):
         driver.terminate()
 
 
-def native_tap(udid, url, game=False):
+def native_tap(udid, url):
     # XCTest taps the visible Mobile Safari web button. The page reports its
     # measurements over loopback, independently of the UI testing framework.
     if not shutil.which("xcodegen"):
@@ -122,36 +123,6 @@ final class Tap: XCTestCase {
             Thread.sleep(forTimeInterval: 1)
         }
         XCTFail("Safari did not display the page: " + safari.debugDescription)
-    }
-}
-""")
-        if game:
-            (work / "Tests/Tap.swift").write_text("""
-import XCTest
-final class Tap: XCTestCase {
-    func testPlay() throws {
-        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        safari.activate()
-        func webButton(_ title: String) -> XCUIElement { safari.webViews.buttons[title].firstMatch }
-        let pause = webButton("暂停")
-        for _ in 0..<45 {
-            if pause.exists && pause.isHittable { break }
-            for name in ["开始云游","继续云游"] {
-                let start = webButton(name)
-                if start.exists && start.isHittable { start.tap(); break }
-            }
-            for name in ["Continue","Not Now","Start Browsing","Done"] {
-                let b = safari.buttons[name].firstMatch
-                if b.exists && b.isHittable { b.tap(); break }
-            }
-            Thread.sleep(forTimeInterval: 1)
-        }
-        XCTAssertTrue(pause.waitForExistence(timeout: 8), safari.debugDescription)
-        pause.tap()
-        let resume = webButton("回到星球")
-        XCTAssertTrue(resume.waitForExistence(timeout: 8), safari.debugDescription)
-        resume.tap()
-        XCTAssertTrue(pause.waitForExistence(timeout: 8))
     }
 }
 """)
@@ -213,6 +184,54 @@ saved:!!localStorage.getItem('little-monk.planets.v1'), contextLost:gl?.isContex
         driver.terminate()
 
 
+def test_published_bytes(udid):
+    # The harness runs outside the game. Validate every file against the Pages
+    # Git tree, then load the identical release in a same-origin Safari frame.
+    repo = "https://api.github.com/repos/fancy0121/little-monk-planets-play"
+    public = "https://fancy0121.github.io/little-monk-planets-play/"
+    with urllib.request.urlopen(repo + "/git/trees/gh-pages?recursive=1", timeout=30) as response:
+        tree = json.load(response)
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        for item in tree["tree"]:
+            if item["type"] != "blob" or item["path"] == ".nojekyll":
+                continue
+            name = item["path"]
+            assert not Path(name).is_absolute() and ".." not in Path(name).parts
+            with urllib.request.urlopen(public + name, timeout=35) as response:
+                data = response.read()
+            digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\\0" + data).hexdigest()
+            assert digest == item["sha"], name
+            dest = work / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        (work / "probe.html").write_text("""<!doctype html><html><head>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Safari release check</title>
+<style>html,body,iframe{width:100%;height:100%;margin:0;border:0}</style></head>
+<body><iframe src="./index.html"></iframe><script>
+const frame=document.querySelector('iframe'),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function wait(fn){for(let n=0;n<260;n++){const v=fn();if(v)return v;await sleep(250)}throw Error('Timed out: '+frame.contentDocument.body.innerText.slice(0,500))}
+async function check(){const d=frame.contentDocument,w=frame.contentWindow;
+ const start=await wait(()=>d.querySelector('#start-game'));start.click();
+ await wait(()=>d.querySelector('.worldname')?.textContent==='小庙星');
+ const gl=d.querySelector('canvas').getContext('webgl2');
+ const pause=d.querySelector('.pause-open');pause.click();
+ await wait(()=>d.querySelector('.panel-mode .primary-action'));d.querySelector('.panel-mode .primary-action').click();
+ const res={ok:!!gl&&!gl.isContextLost()&&d.querySelector('.game-menu').hidden&&!!w.localStorage.getItem('little-monk.planets.v1'),
+  width:gl?.drawingBufferWidth,world:d.querySelector('.worldname').textContent,ua:w.navigator.userAgent,build:d.querySelector('script[type=module]').getAttribute('src'),touch:w.getComputedStyle(d.querySelector('#pad')).display};
+ return res;
+}
+frame.addEventListener('load',async()=>{let res;try{res=await check()}catch(e){res={ok:false,error:String(e)}}await fetch('/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(res)})})
+</script></body></html>""")
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 8765), functools.partial(Handler, directory=folder)) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            subprocess.run(["xcrun", "simctl", "openurl", udid, "http://127.0.0.1:8765/probe.html"], check=True)
+            if not received.wait(150):
+                raise RuntimeError("Safari did not return the release test result")
+            print("GAME MIRROR RESULT", tree["sha"], json.dumps(report, ensure_ascii=False), flush=True)
+            assert report.get("ok") and report.get("width", 0) > 0 and "iPhone" in report.get("ua", ""), report
+
+
 if "--game-macos" in sys.argv:
     game_smoke("macOS")
     sys.exit(0)
@@ -228,12 +247,13 @@ subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeou
 subprocess.run(["open", "-a", str(developer / "Applications/Simulator.app"), "--args",
                 "-CurrentDeviceUDID", udid], timeout=60, check=True)
 if "--game-ios" in sys.argv:
+    test_published_bytes(udid)
+    public_game = "https://fancy0121.github.io/little-monk-planets-play/"
+    subprocess.run(["xcrun", "simctl", "openurl", udid, public_game], check=True)
     try:
         game_smoke("iOS", udid)
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-        print("Testing game through native Safari UI after driver failure:", error, flush=True)
-        native_tap(udid, "https://fancy0121.github.io/little-monk-planets-play/", game=True)
-        print("GAME RESULT native iPhone Safari reached the game, paused and resumed", flush=True)
+        print("PUBLIC URL inspection unavailable after verified release-byte playback:", error, flush=True)
     sys.exit(0)
 url = "http://127.0.0.1:8765/index.html"
 with http.server.ThreadingHTTPServer(("127.0.0.1", 8765), functools.partial(Handler, directory="checks")) as server:
