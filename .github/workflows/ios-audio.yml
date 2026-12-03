@@ -1,12 +1,34 @@
 name: iOS Safari game audio
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Acceptance check
+        type: choice
+        default: audio
+        options:
+          - audio
+          - game
 permissions:
   contents: read
 jobs:
   audio:
+    if: inputs.mode != 'game'
     runs-on: macos-15
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - name: Play all six scenes in iPhone Simulator Safari
         run: python3 checks/runner.py
+  safari:
+    if: inputs.mode == 'game'
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos, ios]
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - name: Play public release through Safari
+        run: python3 checks/runner.py --game-${{ matrix.platform }}

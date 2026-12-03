@@ -3,6 +3,7 @@ import functools
 import http.server
 import json
 from pathlib import Path
+import sys
 import shutil
 import subprocess
 import tempfile
@@ -131,6 +132,61 @@ final class Tap: XCTestCase {
                         "test"], check=True, cwd=work, timeout=390)
 
 
+
+def game_smoke(platform, udid=None):
+    url = "https://fancy0121.github.io/little-monk-planets-play/"
+    subprocess.run(["sudo", "safaridriver", "--enable"], check=True)
+    driver = subprocess.Popen(["safaridriver", "-p", "4445"])
+    try:
+        for _ in range(35):
+            try:
+                call("/status")
+                break
+            except OSError:
+                time.sleep(1)
+        caps = {"browserName": "Safari", "platformName": platform}
+        if udid:
+            caps.update({"safari:useSimulator": True, "safari:deviceUDID": udid})
+        session = call("/session", {"capabilities": {"alwaysMatch": caps}})
+        path = "/session/" + session["sessionId"]
+        print("GAME BROWSER", session["capabilities"], flush=True)
+        call(path + "/url", {"url": url})
+
+        def execute(script):
+            return call(path + "/execute/sync", {"script": script, "args": []})
+
+        def click(selector):
+            element = call(path + "/element", {"using": "css selector", "value": selector})
+            call(path + "/element/" + next(iter(element.values())) + "/click", {})
+
+        for _ in range(60):
+            if execute("return !!document.querySelector('#start-game')"):
+                break
+            time.sleep(1)
+        assert execute("return !!document.querySelector('#start-game')"), execute("return document.body.innerText")
+        click("#start-game")
+        for _ in range(40):
+            if execute("return document.querySelector('.worldname')?.textContent === '小庙星'"):
+                break
+            time.sleep(.5)
+        result = execute("""const gl=document.querySelector('canvas').getContext('webgl2');
+return {webgl:!!gl, width:gl?.drawingBufferWidth, world:document.querySelector('.worldname').textContent,
+source:location.href, touch:getComputedStyle(document.querySelector('#pad')).display, ua:navigator.userAgent,
+saved:!!localStorage.getItem('little-monk.planets.v1'), contextLost:gl?.isContextLost()};""")
+        assert result["webgl"] and result["width"] > 0 and not result["contextLost"] and result["saved"] and result["world"] == "小庙星", result
+        click(".pause-open")
+        assert execute("return !document.querySelector('.panel-mode').hidden")
+        click(".panel-mode .primary-action")
+        assert execute("return document.querySelector('.game-menu').hidden")
+        print("GAME RESULT", json.dumps(result, ensure_ascii=False), flush=True)
+    finally:
+        driver.terminate()
+
+
+if "--game-macos" in sys.argv:
+    game_smoke("macOS")
+    sys.exit(0)
+
 devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
 candidates = [(runtime, d) for runtime, ds in devices.items() if ".iOS-" in runtime
               for d in ds if d["name"].startswith("iPhone")]
@@ -141,6 +197,9 @@ developer = Path(subprocess.check_output(["xcode-select", "-p"], text=True).stri
 subprocess.run(["open", "-a", str(developer / "Applications/Simulator.app"), "--args",
                 "-CurrentDeviceUDID", udid], timeout=60, check=False)
 subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=420)
+if "--game-ios" in sys.argv:
+    game_smoke("iOS", udid)
+    sys.exit(0)
 url = "http://127.0.0.1:8765/index.html"
 with http.server.ThreadingHTTPServer(("127.0.0.1", 8765), functools.partial(Handler, directory="checks")) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
