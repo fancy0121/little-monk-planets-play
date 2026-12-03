@@ -64,7 +64,7 @@ def webdriver_tap(udid, url):
         driver.terminate()
 
 
-def native_tap(udid, url):
+def native_tap(udid, url, game=False):
     # XCTest taps the visible Mobile Safari web button. The page reports its
     # measurements over loopback, independently of the UI testing framework.
     if not shutil.which("xcodegen"):
@@ -125,6 +125,36 @@ final class Tap: XCTestCase {
     }
 }
 """)
+        if game:
+            (work / "Tests/Tap.swift").write_text("""
+import XCTest
+final class Tap: XCTestCase {
+    func testPlay() throws {
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        safari.activate()
+        func webButton(_ title: String) -> XCUIElement { safari.webViews.buttons[title].firstMatch }
+        let pause = webButton("暂停")
+        for _ in 0..<45 {
+            if pause.exists && pause.isHittable { break }
+            for name in ["开始云游","继续云游"] {
+                let start = webButton(name)
+                if start.exists && start.isHittable { start.tap(); break }
+            }
+            for name in ["Continue","Not Now","Start Browsing","Done"] {
+                let b = safari.buttons[name].firstMatch
+                if b.exists && b.isHittable { b.tap(); break }
+            }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        XCTAssertTrue(pause.waitForExistence(timeout: 8), safari.debugDescription)
+        pause.tap()
+        let resume = webButton("回到星球")
+        XCTAssertTrue(resume.waitForExistence(timeout: 8), safari.debugDescription)
+        resume.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+    }
+}
+""")
         subprocess.run(["xcodegen", "generate"], cwd=work, check=True)
         subprocess.run(["xcrun", "simctl", "openurl", udid, url], check=True)
         subprocess.run(["xcodebuild", "-quiet", "-scheme", "AudioCheck", "-destination",
@@ -171,7 +201,7 @@ def game_smoke(platform, udid=None):
             time.sleep(.5)
         result = execute("""const gl=document.querySelector('canvas').getContext('webgl2');
 return {webgl:!!gl, width:gl?.drawingBufferWidth, world:document.querySelector('.worldname').textContent,
-source:location.href, touch:getComputedStyle(document.querySelector('#pad')).display, ua:navigator.userAgent,
+source:location.href, build:document.querySelector('script[type=module]').getAttribute('src'), touch:getComputedStyle(document.querySelector('#pad')).display, ua:navigator.userAgent,
 saved:!!localStorage.getItem('little-monk.planets.v1'), contextLost:gl?.isContextLost()};""")
         assert result["webgl"] and result["width"] > 0 and not result["contextLost"] and result["saved"] and result["world"] == "小庙星", result
         click(".pause-open")
@@ -194,11 +224,16 @@ runtime, device = max(candidates, key=lambda p: tuple(map(int, p[0].split(".iOS-
 udid = device["udid"]
 print("Apple simulator:", runtime, device["name"], flush=True)
 developer = Path(subprocess.check_output(["xcode-select", "-p"], text=True).strip())
-subprocess.run(["open", "-a", str(developer / "Applications/Simulator.app"), "--args",
-                "-CurrentDeviceUDID", udid], timeout=60, check=False)
 subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=420)
+subprocess.run(["open", "-a", str(developer / "Applications/Simulator.app"), "--args",
+                "-CurrentDeviceUDID", udid], timeout=60, check=True)
 if "--game-ios" in sys.argv:
-    game_smoke("iOS", udid)
+    try:
+        game_smoke("iOS", udid)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        print("Testing game through native Safari UI after driver failure:", error, flush=True)
+        native_tap(udid, "https://fancy0121.github.io/little-monk-planets-play/", game=True)
+        print("GAME RESULT native iPhone Safari reached the game, paused and resumed", flush=True)
     sys.exit(0)
 url = "http://127.0.0.1:8765/index.html"
 with http.server.ThreadingHTTPServer(("127.0.0.1", 8765), functools.partial(Handler, directory="checks")) as server:
