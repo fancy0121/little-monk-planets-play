@@ -184,27 +184,34 @@ saved:!!localStorage.getItem('little-monk.planets.v1'), contextLost:gl?.isContex
         driver.terminate()
 
 
-def test_published_bytes(udid):
-    # The harness runs outside the game. Validate every file against the Pages
-    # Git tree, then load the identical release in a same-origin Safari frame.
-    repo = "https://api.github.com/repos/fancy0121/little-monk-planets-play"
+def download_release(work):
+    # Checkout already has read access to this public repo on the Actions runner.
+    # Fetch the Pages tree over Git to avoid a shared runner's anonymous API quota.
     public = "https://fancy0121.github.io/little-monk-planets-play/"
-    with urllib.request.urlopen(repo + "/git/trees/gh-pages?recursive=1", timeout=30) as response:
-        tree = json.load(response)
+    subprocess.run(["git", "fetch", "--quiet", "--depth=1", "origin", "refs/heads/gh-pages"], check=True, timeout=60)
+    revision = subprocess.check_output(["git", "rev-parse", "FETCH_HEAD"], text=True).strip()
+    listing = subprocess.check_output(["git", "ls-tree", "-r", revision], text=True)
+    for line in listing.splitlines():
+        header, name = line.split(chr(9), 1)
+        _, kind, sha = header.split()
+        if kind != "blob" or name == ".nojekyll":
+            continue
+        assert not Path(name).is_absolute() and ".." not in Path(name).parts
+        with urllib.request.urlopen(public + name, timeout=35) as response:
+            data = response.read()
+        digest = hashlib.sha1(b"blob " + str(len(data)).encode() + bytes([0]) + data).hexdigest()
+        assert digest == sha, name
+        dest = work / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    print("VERIFIED PAGES COMMIT", revision, flush=True)
+    return revision
+
+
+def test_published_bytes(udid):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
-        for item in tree["tree"]:
-            if item["type"] != "blob" or item["path"] == ".nojekyll":
-                continue
-            name = item["path"]
-            assert not Path(name).is_absolute() and ".." not in Path(name).parts
-            with urllib.request.urlopen(public + name, timeout=35) as response:
-                data = response.read()
-            digest = hashlib.sha1(b"blob " + str(len(data)).encode() + bytes([0]) + data).hexdigest()
-            assert digest == item["sha"], name
-            dest = work / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
+        revision = download_release(work)
         (work / "probe.html").write_text("""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Safari release check</title>
 <style>html,body,iframe{width:100%;height:100%;margin:0;border:0}</style></head>
@@ -228,7 +235,7 @@ frame.addEventListener('load',async()=>{let res;try{res=await check()}catch(e){r
             subprocess.run(["xcrun", "simctl", "openurl", udid, "http://127.0.0.1:8765/probe.html"], check=True)
             if not received.wait(150):
                 raise RuntimeError("Safari did not return the release test result")
-            print("GAME MIRROR RESULT", tree["sha"], json.dumps(report, ensure_ascii=False), flush=True)
+            print("GAME MIRROR RESULT", revision, json.dumps(report, ensure_ascii=False), flush=True)
             assert report.get("ok") and report.get("width", 0) > 0 and "iPhone" in report.get("ua", ""), report
 
 
