@@ -200,7 +200,7 @@ def test_published_bytes(udid):
             assert not Path(name).is_absolute() and ".." not in Path(name).parts
             with urllib.request.urlopen(public + name, timeout=35) as response:
                 data = response.read()
-            digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\\0" + data).hexdigest()
+            digest = hashlib.sha1(b"blob " + str(len(data)).encode() + bytes([0]) + data).hexdigest()
             assert digest == item["sha"], name
             dest = work / name
             dest.parent.mkdir(parents=True, exist_ok=True)
