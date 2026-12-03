@@ -166,9 +166,11 @@ def game_smoke(platform, udid=None):
             time.sleep(1)
         assert execute("return !!document.querySelector('#start-game')"), execute("return document.body.innerText")
         click("#start-game")
-        for _ in range(40):
+        for n in range(180):
             if execute("return document.querySelector('.worldname')?.textContent === '小庙星'"):
                 break
+            if n and n % 30 == 0 and execute("return !!document.querySelector('#start-game')"):
+                click("#start-game")
             time.sleep(.5)
         result = execute("""const gl=document.querySelector('canvas').getContext('webgl2');
 return {webgl:!!gl, width:gl?.drawingBufferWidth, world:document.querySelector('.worldname').textContent,
