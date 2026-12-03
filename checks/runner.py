@@ -205,7 +205,7 @@ def test_published_bytes(udid):
             dest = work / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
-        (work / "probe.html").write_text("""<!doctype html><html><head>
+        (work / "probe.html").write_text("""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Safari release check</title>
 <style>html,body,iframe{width:100%;height:100%;margin:0;border:0}</style></head>
 <body><iframe src="./index.html"></iframe><script>
